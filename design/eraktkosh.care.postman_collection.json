@@ -1,0 +1,510 @@
+{
+  "info": {
+    "name": "CARE eRaktKosh Plugin",
+    "description": "CARE eRaktKosh plugin API. Set the `token` collection variable to a CARE JWT; do not commit it. Set `facility_id` to a facility external id; requires can_view_eraktkosh_integration.",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "auth": {
+    "type": "bearer",
+    "bearer": [
+      {
+        "key": "token",
+        "value": "{{token}}",
+        "type": "string"
+      }
+    ]
+  },
+  "variable": [
+    {
+      "key": "base_url",
+      "value": "https://care.ohc.network"
+    },
+    {
+      "key": "token",
+      "value": ""
+    },
+    {
+      "key": "facility_id",
+      "value": ""
+    },
+    {
+      "key": "state_code",
+      "value": "29"
+    },
+    {
+      "key": "district_id",
+      "value": "572"
+    },
+    {
+      "key": "component_id",
+      "value": "11"
+    }
+  ],
+  "item": [
+    {
+      "name": "Health",
+      "item": [
+        {
+          "name": "Plugin health check",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status is 200', function () { pm.response.to.have.status(200); });"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json"
+              }
+            ],
+            "description": "",
+            "url": {
+              "raw": "{{base_url}}/api/care_eraktkosh/health/",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "api",
+                "care_eraktkosh",
+                "health",
+                ""
+              ]
+            },
+            "auth": {
+              "type": "noauth"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "Lookup",
+      "item": [
+        {
+          "name": "Lookup eRaktKosh master data",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status is 200', function () { pm.response.to.have.status(200); });"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json"
+              }
+            ],
+            "description": "",
+            "url": {
+              "raw": "{{base_url}}/api/care_eraktkosh/facility/{{facility_id}}/master/",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "api",
+                "care_eraktkosh",
+                "facility",
+                "{{facility_id}}",
+                "master",
+                ""
+              ]
+            }
+          }
+        },
+        {
+          "name": "Lookup blood banks of a state",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status is 200', function () { pm.response.to.have.status(200); });"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json"
+              }
+            ],
+            "description": "",
+            "url": {
+              "raw": "{{base_url}}/api/care_eraktkosh/facility/{{facility_id}}/blood-banks/?state_code={{state_code}}",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "api",
+                "care_eraktkosh",
+                "facility",
+                "{{facility_id}}",
+                "blood-banks",
+                ""
+              ],
+              "query": [
+                {
+                  "key": "state_code",
+                  "value": "{{state_code}}"
+                },
+                {
+                  "key": "limit",
+                  "value": "15",
+                  "disabled": true
+                },
+                {
+                  "key": "offset",
+                  "value": "0",
+                  "disabled": true
+                },
+                {
+                  "key": "search",
+                  "value": "",
+                  "disabled": true
+                }
+              ]
+            }
+          }
+        },
+        {
+          "name": "Lookup blood centre directory",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status is 200', function () { pm.response.to.have.status(200); });"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json"
+              }
+            ],
+            "description": "",
+            "url": {
+              "raw": "{{base_url}}/api/care_eraktkosh/facility/{{facility_id}}/blood-centres/?state_code={{state_code}}",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "api",
+                "care_eraktkosh",
+                "facility",
+                "{{facility_id}}",
+                "blood-centres",
+                ""
+              ],
+              "query": [
+                {
+                  "key": "state_code",
+                  "value": "{{state_code}}"
+                },
+                {
+                  "key": "district_code",
+                  "value": "{{district_id}}",
+                  "disabled": true
+                },
+                {
+                  "key": "limit",
+                  "value": "15",
+                  "disabled": true
+                },
+                {
+                  "key": "offset",
+                  "value": "0",
+                  "disabled": true
+                },
+                {
+                  "key": "search",
+                  "value": "",
+                  "disabled": true
+                }
+              ]
+            }
+          }
+        },
+        {
+          "name": "Lookup blood availability",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status is 200', function () { pm.response.to.have.status(200); });"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json"
+              }
+            ],
+            "description": "",
+            "url": {
+              "raw": "{{base_url}}/api/care_eraktkosh/facility/{{facility_id}}/blood-availability/?state_code={{state_code}}&component_id={{component_id}}",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "api",
+                "care_eraktkosh",
+                "facility",
+                "{{facility_id}}",
+                "blood-availability",
+                ""
+              ],
+              "query": [
+                {
+                  "key": "state_code",
+                  "value": "{{state_code}}"
+                },
+                {
+                  "key": "district_id",
+                  "value": "{{district_id}}",
+                  "disabled": true
+                },
+                {
+                  "key": "component_id",
+                  "value": "{{component_id}}"
+                },
+                {
+                  "key": "limit",
+                  "value": "15",
+                  "disabled": true
+                },
+                {
+                  "key": "offset",
+                  "value": "0",
+                  "disabled": true
+                },
+                {
+                  "key": "search",
+                  "value": "",
+                  "disabled": true
+                },
+                {
+                  "key": "blood_group",
+                  "value": "A+",
+                  "disabled": true
+                },
+                {
+                  "key": "in_stock",
+                  "value": "true",
+                  "disabled": true
+                }
+              ]
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "Negative cases",
+      "item": [
+        {
+          "name": "Blood banks - missing state_code (400)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status is 400', function () { pm.response.to.have.status(400); });",
+                  "pm.test('code is MISSING_PARAMETER', function () { pm.expect(pm.response.json().code).to.eql('MISSING_PARAMETER'); });"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json"
+              }
+            ],
+            "description": "",
+            "url": {
+              "raw": "{{base_url}}/api/care_eraktkosh/facility/{{facility_id}}/blood-banks/",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "api",
+                "care_eraktkosh",
+                "facility",
+                "{{facility_id}}",
+                "blood-banks",
+                ""
+              ]
+            }
+          }
+        },
+        {
+          "name": "Blood availability - missing all params (400)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status is 400', function () { pm.response.to.have.status(400); });",
+                  "pm.test('code is MISSING_PARAMETER', function () { pm.expect(pm.response.json().code).to.eql('MISSING_PARAMETER'); });"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json"
+              }
+            ],
+            "description": "",
+            "url": {
+              "raw": "{{base_url}}/api/care_eraktkosh/facility/{{facility_id}}/blood-availability/",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "api",
+                "care_eraktkosh",
+                "facility",
+                "{{facility_id}}",
+                "blood-availability",
+                ""
+              ]
+            }
+          }
+        },
+        {
+          "name": "Blood availability - missing district_id and component_id (400)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status is 400', function () { pm.response.to.have.status(400); });",
+                  "pm.test('code is MISSING_PARAMETER', function () { pm.expect(pm.response.json().code).to.eql('MISSING_PARAMETER'); });"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json"
+              }
+            ],
+            "description": "",
+            "url": {
+              "raw": "{{base_url}}/api/care_eraktkosh/facility/{{facility_id}}/blood-availability/?state_code={{state_code}}",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "api",
+                "care_eraktkosh",
+                "facility",
+                "{{facility_id}}",
+                "blood-availability",
+                ""
+              ],
+              "query": [
+                {
+                  "key": "state_code",
+                  "value": "{{state_code}}"
+                }
+              ]
+            }
+          }
+        },
+        {
+          "name": "Blood availability - missing component_id (400)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status is 400', function () { pm.response.to.have.status(400); });",
+                  "pm.test('code is MISSING_PARAMETER', function () { pm.expect(pm.response.json().code).to.eql('MISSING_PARAMETER'); });"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json"
+              }
+            ],
+            "description": "",
+            "url": {
+              "raw": "{{base_url}}/api/care_eraktkosh/facility/{{facility_id}}/blood-availability/?state_code={{state_code}}&district_id={{district_id}}",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "api",
+                "care_eraktkosh",
+                "facility",
+                "{{facility_id}}",
+                "blood-availability",
+                ""
+              ],
+              "query": [
+                {
+                  "key": "state_code",
+                  "value": "{{state_code}}"
+                },
+                {
+                  "key": "district_id",
+                  "value": "{{district_id}}"
+                }
+              ]
+            }
+          }
+        }
+      ]
+    }
+  ]
+}

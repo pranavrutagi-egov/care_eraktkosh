@@ -22,10 +22,9 @@ eRaktKosh (blood bank) plugin for [CARE](https://github.com/ohcnetwork/care), fo
 ### 1. Register with CARE
 Copy `plug_config_example.py` snippet into `care/plug_config.py`.
 
-### 2. Run migrations
+### 2. Sync permissions
 ```bash
-python manage.py makemigrations care_eraktkosh  # once models exist
-python manage.py migrate
+python manage.py sync_permissions_roles
 ```
 
 ## Architecture
@@ -33,8 +32,15 @@ python manage.py migrate
 | Layer | File |
 |-------|------|
 | Health check | `urls.py` (`/api/care_eraktkosh/health/`) |
+| Lookup API | `api/viewsets/eraktkosh_lookup.py` (`/api/care_eraktkosh/facility/{facility_id}/…`) |
+| eRaktKosh portal client | `api/services/eraktkosh_client.py` |
+| Stock parsing and ordering | `api/services/blood_stock.py` |
+| Permissions | `security/` |
 
-No models, permissions or API resources yet.
+The plugin is a read-only, cached proxy over the national eRaktKosh portal (`master/`, `blood-banks/`,
+`blood-centres/`, `blood-availability/`) and has no models. See `design/eraktkosh-openapi.yaml`.
+
+All settings are optional; endpoint, timeouts and cache TTLs default as in `settings.py`.
 
 ## GitHub Actions
 
