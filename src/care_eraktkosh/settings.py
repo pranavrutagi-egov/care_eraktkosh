@@ -86,7 +86,15 @@ def _reload_plugin_settings(*, setting, **kwargs):
 
 REQUIRED_SETTINGS: set[str] = set()
 
-DEFAULTS: dict[str, Any] = {}
+DEFAULTS: dict[str, Any] = {
+    "ERAKTKOSH_API_ENDPOINT": "https://eraktkosh.mohfw.gov.in/eraktkoshPortal/eraktkosh",
+    "ERAKTKOSH_API_CONNECT_TIMEOUT": 10,
+    "ERAKTKOSH_API_READ_TIMEOUT": 30,
+    "ERAKTKOSH_MASTER_CACHE_TTL": 86400,
+    "ERAKTKOSH_AVAILABILITY_CACHE_TTL": 1800,
+    "ERAKTKOSH_BLOOD_BANKS_CACHE_TTL": 1800,
+    "ERAKTKOSH_BLOOD_CENTRES_CACHE_TTL": 1800,
+}
 
 plugin_settings = PluginSettings(
     plugin_name=PLUGIN_NAME,
