@@ -91,6 +91,12 @@ def _norm(value):
     return clean_text(value).casefold()
 
 
+def _filter_types(request, records):
+    params = request.query_params
+    wanted = {"type": _norm(params.get("type")), "hospitalType": _norm(params.get("hospital_type"))}
+    return [r for r in records if all(not value or _norm(r.get(field)) == value for field, value in wanted.items())]
+
+
 def _paginate(request, view, records):
     paginator = ERaktKoshPagination()
     page = paginator.paginate_queryset(records, request, view=view)
@@ -183,7 +189,7 @@ class ERaktKoshLookupViewSet(ViewSet):
         # Only stock filtering needs the component name; if master is unavailable, any component counts.
         component_name = _component_name(component_id) if (blood_group or in_stock) else None
         banks = [b for b in banks if _bank_matches(b, search, blood_group, in_stock, component_name)]
-        return _paginate(request, self, banks)
+        return _paginate(request, self, _filter_types(request, banks))
 
     def blood_centres(self, request, *args, **kwargs):
         state_code = request.query_params.get("state_code")
@@ -201,4 +207,4 @@ class ERaktKoshLookupViewSet(ViewSet):
         search = _norm(request.query_params.get("search"))
         if search:
             centres = [c for c in centres if search in _norm(c.get("name")) or search in _norm(c.get("address"))]
-        return _paginate(request, self, centres)
+        return _paginate(request, self, _filter_types(request, centres))

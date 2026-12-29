@@ -32,7 +32,7 @@ info:
     `ERAKTKOSH_AVAILABILITY_CACHE_TTL` (1800 s), `ERAKTKOSH_BLOOD_CENTRES_CACHE_TTL` (1800 s).
 
     **Pagination and filtering.** `blood-banks/`, `blood-centres/` and `blood-availability/` paginate server-side with `limit`/`offset`
-    (default limit 15, max 100). The full validated upstream list is cached (never a page); search, blood group and
+    (default limit 15, max 100). The full validated upstream list is cached (never a page); search, type, blood group and
     stock filters and slicing run per request on the cached list, in upstream order (blood-availability is the exception: it
     is sorted before caching, see its Ordering note). Envelope:
     `{count, next, previous, results}` (core's `CareLimitOffsetPagination` envelope plus `next`/`previous` links).
@@ -232,9 +232,11 @@ paths:
         Upstream order is not alphabetical. Every record repeats the total in `count` (upstream quirk, ignore it).
 
         **Cache:** per (state, district), key `eraktkosh:v3:blood-centres:{state_code}:{district_code}`, 30 min
-        (`ERAKTKOSH_BLOOD_CENTRES_CACHE_TTL`). Full list cached; `search`/`limit`/`offset` applied per request.
+        (`ERAKTKOSH_BLOOD_CENTRES_CACHE_TTL`). Full list cached; filters and pagination applied per request.
 
         **Search:** case-insensitive, whitespace-normalised substring over `name` and `address`.
+
+        **Filters:** `type` and `hospital_type`, combined with `search` (AND).
 
         **Permission:** `can_view_eraktkosh_integration` on the facility.
       operationId: getEraktkoshBloodCentres
@@ -258,6 +260,8 @@ paths:
         - $ref: '#/components/parameters/Limit'
         - $ref: '#/components/parameters/Offset'
         - $ref: '#/components/parameters/Search'
+        - $ref: '#/components/parameters/Type'
+        - $ref: '#/components/parameters/HospitalType'
       responses:
         '200':
           description: Page of blood centres, in upstream order
@@ -320,7 +324,7 @@ paths:
         **Filters:** `blood_group` matches banks whose `available_WithQty` for the selected component (resolved from
         cached master `componentList`; all components if unresolvable) has count > 0 for that group (negative or
         unparseable counts = 0). `in_stock=true` without `blood_group` matches any group with count > 0.
-        Invalid `blood_group` gives 400 `INVALID_PARAMETER`.
+        Invalid `blood_group` gives 400 `INVALID_PARAMETER`. `type` and `hospital_type` combine with all other filters (AND).
 
         **Permission:** `can_view_eraktkosh_integration` on the facility.
       operationId: getEraktkoshBloodAvailability
@@ -350,6 +354,8 @@ paths:
         - $ref: '#/components/parameters/Limit'
         - $ref: '#/components/parameters/Offset'
         - $ref: '#/components/parameters/Search'
+        - $ref: '#/components/parameters/Type'
+        - $ref: '#/components/parameters/HospitalType'
         - name: blood_group
           in: query
           required: false
@@ -450,6 +456,22 @@ components:
       description: Case-insensitive, whitespace-normalised substring of the bank name
       schema:
         type: string
+    Type:
+      name: type
+      in: query
+      required: false
+      description: "Exact match on `type`, ignoring case and extra whitespace. Portal values: `Blood Bank`, `BSU`. Unknown values return an empty list"
+      schema:
+        type: string
+      example: "Blood Bank"
+    HospitalType:
+      name: hospital_type
+      in: query
+      required: false
+      description: "Exact match on `hospitalType` (ownership), ignoring case and extra whitespace. Portal values: `Govt.`, `Private`, `Charitable/Vol`, `Red Cross`. Unknown values return an empty list"
+      schema:
+        type: string
+      example: "Govt."
     FacilityId:
       name: facilityId
       in: path
