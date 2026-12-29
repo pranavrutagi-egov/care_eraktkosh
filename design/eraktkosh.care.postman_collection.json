@@ -244,6 +244,16 @@
                   "key": "search",
                   "value": "",
                   "disabled": true
+                },
+                {
+                  "key": "type",
+                  "value": "Blood Bank",
+                  "disabled": true
+                },
+                {
+                  "key": "hospital_type",
+                  "value": "Govt.",
+                  "disabled": true
                 }
               ]
             }
@@ -311,6 +321,16 @@
                 {
                   "key": "search",
                   "value": "",
+                  "disabled": true
+                },
+                {
+                  "key": "type",
+                  "value": "Blood Bank",
+                  "disabled": true
+                },
+                {
+                  "key": "hospital_type",
+                  "value": "Govt.",
                   "disabled": true
                 },
                 {
