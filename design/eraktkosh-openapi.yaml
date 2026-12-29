@@ -1,0 +1,822 @@
+openapi: 3.0.3
+info:
+  title: eRaktKosh Integration Plugin API
+  description: |
+    API specification of the CARE eRaktKosh integration plugin (`care_eraktkosh`), mounted at `/api/care_eraktkosh/`.
+
+    Read-only proxy over the national eRaktKosh portal (MoHFW) that lets the CARE frontend show the blood bank
+    directory and live blood stock. No models, no per-facility configuration, no writes (donor registration,
+    blood requests, reservations are out of scope). Responses are cached in the Django cache; failed upstream
+    calls are never cached.
+
+    Upstream base URL: `https://eraktkosh.mohfw.gov.in/eraktkoshPortal/eraktkosh` (setting `ERAKTKOSH_API_ENDPOINT`).
+    No upstream authentication was observed. Upstream calls: `POST /master/all` (body `{"hospitalCode": 100}`),
+    `GET /bloodbanks?stateCode=`, `GET /blood-availability?stateCode=&[districtId=]&componentId=`,
+    `GET /bloodbank/nearest?stateCode=&districtCode=`.
+    Upstream bodies are forwarded unchanged (not renamed by the plugin).
+
+    **Facility scoping and permissions.** All lookups are under `facility/{facilityId}/` (facility external id) and
+    require `can_view_eraktkosh_integration` in that facility (403 otherwise; 404 for unknown facility).
+    Permissions (view < use < manage), registered with the CARE permission controller:
+    - `can_view_eraktkosh_integration`: Facility Admin, Admin, Pharmacist, Doctor, Nurse, Staff
+    - `can_use_eraktkosh_integration`: Facility Admin, Admin, Pharmacist
+    - `can_manage_eraktkosh_integration`: Facility Admin, Admin
+    Only `view` is enforced today; `use` and `manage` are reserved for future write/config features.
+
+    Errors: failures the viewset handles itself use `{"error": ..., "code": ...}`
+    (`MISSING_PARAMETER` 400, `ERAKTKOSH_API_ERROR` 502); authentication, permission and not-found failures use
+    the DRF shape `{"detail": ...}`. `health/` is the only unauthenticated endpoint.
+
+    Settings: `ERAKTKOSH_API_CONNECT_TIMEOUT` (10 s), `ERAKTKOSH_API_READ_TIMEOUT` (30 s),
+    `ERAKTKOSH_MASTER_CACHE_TTL` (86400 s, master only), `ERAKTKOSH_BLOOD_BANKS_CACHE_TTL` (1800 s),
+    `ERAKTKOSH_AVAILABILITY_CACHE_TTL` (1800 s), `ERAKTKOSH_BLOOD_CENTRES_CACHE_TTL` (1800 s).
+
+    **Pagination and filtering.** `blood-banks/`, `blood-centres/` and `blood-availability/` paginate server-side with `limit`/`offset`
+    (default limit 15, max 100). The full validated upstream list is cached (never a page); search, blood group and
+    stock filters and slicing run per request on the cached list, in upstream order (blood-availability is the exception: it
+    is sorted before caching, see its Ordering note). Envelope:
+    `{count, next, previous, results}` (core's `CareLimitOffsetPagination` envelope plus `next`/`previous` links).
+
+    Known upstream quirks (for frontend authors):
+    1. Stock is a string, not a structure: `"A+Ve : 3, A-Ve : 2"`. Split on `,` then on the last `:`, trim both
+       sides; `""` means no entries.
+    2. Blood group spelling is inconsistent: canonical `A+Ve`, `AB-Ve`, `Oh+VE` (Bombay group), but some banks emit
+       `A +ve`, `O -ve`, `Oh +ve`. Normalise case-insensitively and strip spaces before matching `bloodGroups`.
+    3. Negative counts exist (e.g. `"A+Ve : -6"` in `not_available_WithQty`, 1 of 94 records). Bad upstream data:
+       clamp to 0 or show as unknown, never as negative stock.
+    4. `available_WithQty` lists groups with count > 0; `not_available_WithQty` lists groups with 0 (negatives land
+       here). 84 of 94 sample records had an empty `available_WithQty`.
+    5. `components` is keyed by component NAME (e.g. `"Whole Blood"`), not id. Valid `component_id` values come
+       from `master/` `componentList[].componentCode` (11 = Whole Blood).
+    6. `entrydate` is the bank's last stock update, not fetch time (sample range 2026-03-07 to 2026-12-15), no
+       timezone given (presumably IST, unconfirmed). Our cache adds up to 30 more minutes. Show it and flag old entries.
+    7. `offline` (`"1"` on every sampled record) and `moderateStock` (`"0"`) have undocumented meaning; do not use
+       them to hide or rank banks.
+    8. Numbers as strings: `hospitalCode` is a string in availability but a number in blood-banks; `stateCode`,
+       `districtCode`, `componentCode` are strings in master. Compare via `String()`.
+    9. Whitespace: trailing/double spaces in names (`"North  & Middle Andaman"`, `"Navsari "`, `"Red Cross "`).
+       Trim and collapse for display, search and mapping `hospitalType`.
+    10. `hospitalcontact` is a composite string `"Phone: <n> ,Fax: <n|->, Email: <e>"`, sometimes just `"-"`, with
+        placeholder values (Fax `1234567890`). Parse defensively; blood-banks `mobileNo` is a cleaner phone source.
+    11. `district_id` is `districtCode` from master (e.g. Bangalore Urban = 572).
+
+    Open questions: (a) meaning of `hospitalCode: 100` in the master request (constant or per-caller);
+    (b) meaning of `offline` / `moderateStock`; (c) timezone of `entrydate`; (d) upstream error payloads,
+    behaviour for unknown state/district/component, rate limits and required headers (only 200 responses were
+    captured); (e) shape for components other than Whole Blood (multiple keys in `components`?); (f) whether
+    CARE should validate params as numeric (currently only presence is checked).
+  version: 1.0.0
+
+servers:
+  - url: https://care.ohc.network/api/care_eraktkosh
+    description: Dev server
+
+tags:
+  - name: "eRaktKosh: Lookup"
+    description: Cached read-only lookups proxied from the eRaktKosh portal (master data, blood banks, blood availability)
+
+security:
+  - BearerAuth: []
+
+paths:
+  /health/:
+    get:
+      tags:
+        - "eRaktKosh: Lookup"
+      summary: Plugin health check
+      description: |
+        Liveness check. No authentication, no parameters, no upstream call.
+      operationId: eraktkoshHealth
+      security: []
+      responses:
+        '200':
+          description: Plugin is up
+          content:
+            text/plain:
+              schema:
+                type: string
+              example: "OK"
+
+  /facility/{facilityId}/master/:
+    get:
+      tags:
+        - "eRaktKosh: Lookup"
+      summary: Lookup eRaktKosh master data
+      description: |
+        Fetch the master data from eRaktKosh (upstream `POST /master/all` with `{"hospitalCode": 100}`) and
+        forward it unchanged. The frontend takes states and districts from `statesWithDistricts`, and valid
+        `component_id` values from `componentList[].componentCode`.
+
+        **Cache:** 24 h (`ERAKTKOSH_MASTER_CACHE_TTL`), single key `eraktkosh:v3:master`.
+
+        **Permission:** `can_view_eraktkosh_integration` on the facility.
+      operationId: getEraktkoshMaster
+      parameters:
+        - $ref: '#/components/parameters/FacilityId'
+      responses:
+        '200':
+          description: eRaktKosh master data
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EraktkoshMaster'
+              example:
+                statesWithDistricts:
+                  - stateCode: "20"
+                    stateName: "Jharkhand"
+                    districts:
+                      - districtCode: "355"
+                        districtName: "Bokaro"
+                      - districtCode: "347"
+                        districtName: "Chatra"
+                bloodGroups:
+                  - bloodGroupName: "A+Ve"
+                    bloodGroupCode: "11"
+                  - bloodGroupName: "Oh+VE"
+                    bloodGroupCode: "22"
+                componentList:
+                  - componentCode: "11"
+                    componentName: "Whole Blood"
+                    componentShortName: "WB"
+                  - componentCode: "12"
+                    componentName: "Packed Red Blood Cells"
+                    componentShortName: "PRBC"
+                genders:
+                  - genderName: "Female"
+                    genderCode: "F"
+                maritalStatus:
+                  - maritalStatusCode: "4"
+                    maritalStatusName: "Divorced"
+                religion:
+                  - religionCode: "1"
+                    religionName: "Buddhism"
+                occupations:
+                  - occupationCode: "1"
+                    occupationName: "Legislators And Senior Officials"
+                countryList:
+                  - countryCode: "ABW"
+                    countryName: "Aruba"
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '502':
+          $ref: '#/components/responses/BadGateway'
+
+  /facility/{facilityId}/blood-banks/:
+    get:
+      tags:
+        - "eRaktKosh: Lookup"
+      summary: Lookup blood banks of a state
+      description: |
+        Fetch the blood bank directory of a state from eRaktKosh (upstream `GET /bloodbanks?stateCode=`).
+        280 records for Karnataka (`29`) in the sample.
+
+        **Cache:** per state, key `eraktkosh:v3:blood-banks:{state_code}`, 30 min (`ERAKTKOSH_BLOOD_BANKS_CACHE_TTL`). Full list cached; `limit`/`offset`/`search` applied per request.
+
+        **Permission:** `can_view_eraktkosh_integration` on the facility.
+      operationId: getEraktkoshBloodBanks
+      parameters:
+        - $ref: '#/components/parameters/FacilityId'
+        - name: state_code
+          in: query
+          required: true
+          description: eRaktKosh state code (`statesWithDistricts[].stateCode` from master), sent upstream as `stateCode`
+          schema:
+            type: string
+          example: "29"
+        - $ref: '#/components/parameters/Limit'
+        - $ref: '#/components/parameters/Offset'
+        - $ref: '#/components/parameters/Search'
+      responses:
+        '200':
+          description: Page of blood banks
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PaginatedBloodBanks'
+              example:
+                count: 280
+                next: "https://care.ohc.network/api/care_eraktkosh/facility/{facilityId}/blood-banks/?state_code=29&limit=15&offset=15"
+                previous: null
+                results:
+                  - hospitalCode: 284178
+                    hospitalName: "Adarsh Blood Bank Chikodi"
+                    mobileNo: "9000000001"
+                  - hospitalCode: 15042
+                    hospitalName: "Adichunchanagiri Hospital And Research Centre"
+                    mobileNo: "9000000002"
+        '400':
+          $ref: '#/components/responses/MissingParameter'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '502':
+          $ref: '#/components/responses/BadGateway'
+
+  /facility/{facilityId}/blood-centres/:
+    get:
+      tags:
+        - "eRaktKosh: Lookup"
+      summary: Lookup blood centre directory
+      description: |
+        Blood centre directory of a state, optionally narrowed to a district (upstream
+        `GET /bloodbank/nearest?stateCode=&districtCode=`; `districtCode=-1` = all districts). Karnataka (`29`), all
+        districts: 444 records (280 `Blood Bank`, 164 `BSU`); Bangalore Urban (`572`): 97. Despite the upstream name
+        there is no distance ordering or distance value (`dist` is always null); records carry `latitude`/`longitude`.
+        Upstream order is not alphabetical. Every record repeats the total in `count` (upstream quirk, ignore it).
+
+        **Cache:** per (state, district), key `eraktkosh:v3:blood-centres:{state_code}:{district_code}`, 30 min
+        (`ERAKTKOSH_BLOOD_CENTRES_CACHE_TTL`). Full list cached; `search`/`limit`/`offset` applied per request.
+
+        **Search:** case-insensitive, whitespace-normalised substring over `name` and `address`.
+
+        **Permission:** `can_view_eraktkosh_integration` on the facility.
+      operationId: getEraktkoshBloodCentres
+      parameters:
+        - $ref: '#/components/parameters/FacilityId'
+        - name: state_code
+          in: query
+          required: true
+          description: eRaktKosh state code, sent upstream as `stateCode`
+          schema:
+            type: string
+          example: "29"
+        - name: district_code
+          in: query
+          required: false
+          description: Optional eRaktKosh district code (`districts[].districtCode` from master), sent upstream as `districtCode`. Default `-1` = all districts.
+          schema:
+            type: string
+            default: "-1"
+          example: "572"
+        - $ref: '#/components/parameters/Limit'
+        - $ref: '#/components/parameters/Offset'
+        - $ref: '#/components/parameters/Search'
+      responses:
+        '200':
+          description: Page of blood centres, in upstream order
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PaginatedBloodCentres'
+              example:
+                count: 444
+                next: "https://care.ohc.network/api/care_eraktkosh/facility/{facilityId}/blood-centres/?state_code=29&limit=15&offset=15"
+                previous: null
+                results:
+                  - name: "Aaraike Super Speciality Hospital Blood Storage Center"
+                    address: "1683/1,near statdium,hadadi road,Davanagere, Dist. Davanagere"
+                    count: 444
+                    phone: "9000000003"
+                    email: "bloodbank@example.org"
+                    facility: null
+                    hospitalType: "Private"
+                    hospitalCode: 283196
+                    latitude: 14.466127
+                    longitude: 75.920636
+                    campSource: 0
+                    stockSource: 2
+                    distId: 567
+                    stateCode: 29
+                    type: "BSU"
+                    dist: null
+        '400':
+          $ref: '#/components/responses/MissingParameter'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '502':
+          $ref: '#/components/responses/BadGateway'
+
+  /facility/{facilityId}/blood-availability/:
+    get:
+      tags:
+        - "eRaktKosh: Lookup"
+      summary: Lookup blood availability
+      description: |
+        Fetch live blood stock of the blood banks of a district for one component from eRaktKosh
+        (upstream `GET /blood-availability?stateCode=&districtId=&componentId=`). `district_id` is optional: omitted = whole state
+        (309 records for Karnataka, Whole Blood). Upstream returns `[]` for `districtId=-1` or `0`, so the plugin omits
+        `districtId` upstream instead of sending a sentinel. 94 records (Bangalore Urban,
+        Whole Blood) in the sample. An empty array is a valid 200 (no banks matched).
+
+        **Cache:** 30 min per (state, district, component), key
+        `eraktkosh:v3:availability:{state_code}:{district_id or all}:{component_id}`
+        (`ERAKTKOSH_AVAILABILITY_CACHE_TTL`). Full list cached; filters and pagination applied per request.
+
+        **Ordering:** like the public portal, the list is sorted after fetching and BEFORE caching, so order is
+        globally correct across pages: `offline` ascending (`"0"` = live first; non-numeric or missing last), then
+        `entrydate` descending (`YYYY-MM-DD HH:mm:ss`; missing last). Filters and pagination keep this order.
+
+        **Filters:** `blood_group` matches banks whose `available_WithQty` for the selected component (resolved from
+        cached master `componentList`; all components if unresolvable) has count > 0 for that group (negative or
+        unparseable counts = 0). `in_stock=true` without `blood_group` matches any group with count > 0.
+        Invalid `blood_group` gives 400 `INVALID_PARAMETER`.
+
+        **Permission:** `can_view_eraktkosh_integration` on the facility.
+      operationId: getEraktkoshBloodAvailability
+      parameters:
+        - $ref: '#/components/parameters/FacilityId'
+        - name: state_code
+          in: query
+          required: true
+          description: eRaktKosh state code, sent upstream as `stateCode`
+          schema:
+            type: string
+          example: "29"
+        - name: district_id
+          in: query
+          required: false
+          description: Optional. eRaktKosh district code (`districts[].districtCode` from master), sent upstream as `districtId`. Omit for all districts of the state.
+          schema:
+            type: string
+          example: "572"
+        - name: component_id
+          in: query
+          required: true
+          description: Blood component code (`componentList[].componentCode` from master), sent upstream as `componentId`
+          schema:
+            type: string
+          example: "11"
+        - $ref: '#/components/parameters/Limit'
+        - $ref: '#/components/parameters/Offset'
+        - $ref: '#/components/parameters/Search'
+        - name: blood_group
+          in: query
+          required: false
+          description: "One of A+, A-, B+, B-, O+, O-, AB+, AB-, Oh+, Oh-; raw upstream spellings (`A+Ve`, `A +ve`, `Oh+VE`) are normalised"
+          schema:
+            type: string
+            enum: ["A+", "A-", "B+", "B-", "O+", "O-", "AB+", "AB-", "Oh+", "Oh-"]
+        - name: in_stock
+          in: query
+          required: false
+          description: When true, only banks with count > 0 for `blood_group` (or any group if none given)
+          schema:
+            type: boolean
+      responses:
+        '200':
+          description: Page of blood banks with stock of the requested component, in portal order (live first, newest entry first)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PaginatedBloodAvailability'
+              example:
+                count: 94
+                next: "https://care.ohc.network/api/care_eraktkosh/facility/{facilityId}/blood-availability/?state_code=29&district_id=572&component_id=11&limit=15&offset=15"
+                previous: null
+                results:
+                    - hospitalname: "Hosmat Blood Centre"
+                      hospitaladd: "No 45 ,Magrath road ,of Richmond Road, Ashok Nagar ,, Bengaluru, Bangalore Urban, Karnataka"
+                      hospitalcontact: "Phone: 9000000004, 9000000005, 9000000006 ,Fax: 080 20000000, Email: bloodbank@example.org"
+                      hospitalCode: "15062"
+                      moderateStock: "0"
+                      hospitalType: "Private"
+                      entrydate: "2026-04-18 08:54:57"
+                      offline: "1"
+                      type: "Blood Bank"
+                      components:
+                        Whole Blood:
+                          available_WithQty: "A+Ve : 3, A-Ve : 2, O+Ve : 23, AB-Ve : 1"
+                          not_available_WithQty: "B+Ve : 0, B-Ve : 0, O-Ve : 0, AB+Ve : 0, Oh+VE : 0, Oh-VE : 0"
+                      bldgrpcode1: null
+                      compId: null
+                      componentName: null
+                      count: null
+                      available_WithQty: null
+                      not_available_WithQty: null
+                    - hospitalname: "Manipal Hospital Yeshwanthpur Blood Centre"
+                      hospitaladd: "24/1, Brigade gateway, Beside Metro, Malleswaram West,, Yeshwanthpur, Bangalore , Bangalore, Bangalore Urban, Karnataka"
+                      hospitalcontact: "Phone: 9000000007 ,Fax: -, Email: bloodbank@example.org"
+                      hospitalCode: "15142"
+                      moderateStock: "0"
+                      hospitalType: "Private"
+                      entrydate: "2026-12-15 00:57:16"
+                      offline: "1"
+                      type: "Blood Bank"
+                      components:
+                        Whole Blood:
+                          available_WithQty: ""
+                          not_available_WithQty: "A+Ve : -6, A-Ve : 0, B+Ve : -7, B-Ve : 0, O+Ve : -4, O-Ve : 0, AB+Ve : -1, AB-Ve : 0, Oh+VE : 0, Oh-VE : 0"
+                      bldgrpcode1: null
+                      compId: null
+                      componentName: null
+                      count: null
+                      available_WithQty: null
+                      not_available_WithQty: null
+        '400':
+          $ref: '#/components/responses/MissingParameter'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '502':
+          $ref: '#/components/responses/BadGateway'
+
+components:
+  parameters:
+    Limit:
+      name: limit
+      in: query
+      required: false
+      description: Page size (default 15, max 100)
+      schema:
+        type: integer
+        default: 15
+        maximum: 100
+    Offset:
+      name: offset
+      in: query
+      required: false
+      description: Number of records to skip (default 0)
+      schema:
+        type: integer
+        default: 0
+    Search:
+      name: search
+      in: query
+      required: false
+      description: Case-insensitive, whitespace-normalised substring of the bank name
+      schema:
+        type: string
+    FacilityId:
+      name: facilityId
+      in: path
+      required: true
+      description: Facility external id (UUID)
+      schema:
+        type: string
+        format: uuid
+
+  securitySchemes:
+    BearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: JWT token for authentication
+
+  schemas:
+    PaginatedBloodBanks:
+      type: object
+      required: [count, next, previous, results]
+      properties:
+        count:
+          type: integer
+          description: Total records after filters
+        next:
+          type: string
+          nullable: true
+        previous:
+          type: string
+          nullable: true
+        results:
+          type: array
+          items:
+            $ref: '#/components/schemas/EraktkoshBloodBank'
+
+    PaginatedBloodCentres:
+      type: object
+      required: [count, next, previous, results]
+      properties:
+        count:
+          type: integer
+          description: Total records after filters
+        next:
+          type: string
+          nullable: true
+        previous:
+          type: string
+          nullable: true
+        results:
+          type: array
+          items:
+            $ref: '#/components/schemas/EraktkoshBloodCentre'
+
+    EraktkoshBloodCentre:
+      type: object
+      description: Upstream record, forwarded unchanged. Values are as observed; nulls are common in `facility` and always in `dist`.
+      properties:
+        name: {type: string}
+        address: {type: string, description: Free text, often ends with "Dist. <district>"}
+        count: {type: integer, description: Total records in the upstream response (not per-record)}
+        phone: {type: string}
+        email: {type: string}
+        facility: {type: string, nullable: true}
+        hospitalType: {type: string, example: Private}
+        hospitalCode: {type: integer}
+        latitude: {type: number}
+        longitude: {type: number}
+        campSource: {type: integer}
+        stockSource: {type: integer}
+        distId: {type: integer, description: District code}
+        stateCode: {type: integer}
+        type: {type: string, description: "`Blood Bank` or `BSU` (blood storage unit)"}
+        dist: {type: string, nullable: true, description: Always null (no distance is computed)}
+
+    PaginatedBloodAvailability:
+      type: object
+      required: [count, next, previous, results]
+      properties:
+        count:
+          type: integer
+          description: Total records after filters
+        next:
+          type: string
+          nullable: true
+        previous:
+          type: string
+          nullable: true
+        results:
+          type: array
+          items:
+            $ref: '#/components/schemas/EraktkoshBloodAvailability'
+
+    EraktkoshMaster:
+      type: object
+      description: Master data as returned by eRaktKosh (not renamed by the plugin). Only the first three keys matter to this plugin; the rest are forwarded as sent (36 states/UTs, 781 districts in the sample).
+      properties:
+        statesWithDistricts:
+          type: array
+          items:
+            $ref: '#/components/schemas/EraktkoshState'
+        bloodGroups:
+          type: array
+          description: "Codes in the sample: 11 A+Ve, 12 A-Ve, 13 B+Ve, 14 B-Ve, 15 O+Ve, 16 O-Ve, 17 AB+Ve, 18 AB-Ve, 22 Oh+VE, 23 Oh-VE"
+          items:
+            $ref: '#/components/schemas/EraktkoshBloodGroup'
+        componentList:
+          type: array
+          description: "Codes in the sample (short name): 11 WB, 12 PRBC, 13 FFP, 14 PLA, 16 PRP, 17 CRYO, 18 SDP, 19 PLS, 20 PC, 21 CPP, 23 RPLA, 28 SPRBC, 29 IRBC, 30 LRBC"
+          items:
+            $ref: '#/components/schemas/EraktkoshComponent'
+        genders:
+          type: array
+          items:
+            type: object
+        maritalStatus:
+          type: array
+          items:
+            type: object
+        religion:
+          type: array
+          items:
+            type: object
+        occupations:
+          type: array
+          items:
+            type: object
+        countryList:
+          type: array
+          items:
+            type: object
+
+    EraktkoshState:
+      type: object
+      required:
+        - stateCode
+        - stateName
+        - districts
+      properties:
+        stateCode:
+          type: string
+          example: "20"
+        stateName:
+          type: string
+          example: "Jharkhand"
+        districts:
+          type: array
+          items:
+            $ref: '#/components/schemas/EraktkoshDistrict'
+
+    EraktkoshDistrict:
+      type: object
+      required:
+        - districtCode
+        - districtName
+      properties:
+        districtCode:
+          type: string
+          description: Used as `district_id` in blood-availability
+          example: "355"
+        districtName:
+          type: string
+          description: May contain double or trailing spaces
+          example: "Bokaro"
+
+    EraktkoshBloodGroup:
+      type: object
+      required:
+        - bloodGroupName
+        - bloodGroupCode
+      properties:
+        bloodGroupName:
+          type: string
+          example: "A+Ve"
+        bloodGroupCode:
+          type: string
+          example: "11"
+
+    EraktkoshComponent:
+      type: object
+      required:
+        - componentCode
+        - componentName
+      properties:
+        componentCode:
+          type: string
+          description: Used as `component_id` in blood-availability
+          example: "11"
+        componentName:
+          type: string
+          description: Also the key of `components` in availability records
+          example: "Whole Blood"
+        componentShortName:
+          type: string
+          example: "WB"
+
+    EraktkoshBloodBank:
+      type: object
+      description: A blood bank row as returned by eRaktKosh
+      required:
+        - hospitalCode
+        - hospitalName
+      properties:
+        hospitalCode:
+          type: integer
+          description: Same id space as `hospitalCode` in availability, which is a string there
+          example: 284178
+        hospitalName:
+          type: string
+          example: "Adarsh Blood Bank Chikodi"
+        mobileNo:
+          type: string
+          example: "9000000001"
+
+    EraktkoshStockEntry:
+      type: object
+      description: 'Stock of one component. Both values are comma-separated "<group> : <count>" strings and may be empty.'
+      properties:
+        available_WithQty:
+          type: string
+          description: Groups with count > 0
+          example: "A+Ve : 3, A-Ve : 2, O+Ve : 23, AB-Ve : 1"
+        not_available_WithQty:
+          type: string
+          description: Groups with count 0 (upstream can emit negative counts here)
+          example: "B+Ve : 0, B-Ve : 0, O-Ve : 0, AB+Ve : 0, Oh+VE : 0, Oh-VE : 0"
+
+    EraktkoshBloodAvailability:
+      type: object
+      description: One blood bank with its stock, as returned by eRaktKosh
+      required:
+        - hospitalname
+        - hospitalCode
+        - components
+      properties:
+        hospitalname:
+          type: string
+          example: "Hosmat Blood Centre"
+        hospitaladd:
+          type: string
+          example: "No 45 ,Magrath road ,of Richmond Road, Ashok Nagar ,, Bengaluru, Bangalore Urban, Karnataka"
+        hospitalcontact:
+          type: string
+          description: 'Composite free text, sometimes just "-"'
+          example: "Phone: 9000000004 ,Fax: 080 20000000, Email: bloodbank@example.org"
+        hospitalCode:
+          type: string
+          example: "15062"
+        moderateStock:
+          type: string
+          description: Meaning undocumented; `"0"` on every sampled record
+          example: "0"
+        hospitalType:
+          type: string
+          description: "Seen: Private, Charitable/Vol, Govt., `Red Cross ` (trailing space)"
+          example: "Private"
+        entrydate:
+          type: string
+          description: Bank's last stock update, `YYYY-MM-DD HH:mm:ss`, no timezone
+          example: "2026-04-18 08:54:57"
+        offline:
+          type: string
+          description: Meaning undocumented; `"1"` on every sampled record
+          example: "1"
+        type:
+          type: string
+          description: "Seen: Blood Bank (90), BSU (4)"
+          example: "Blood Bank"
+        components:
+          type: object
+          description: Stock keyed by component name (only `Whole Blood` sampled)
+          additionalProperties:
+            $ref: '#/components/schemas/EraktkoshStockEntry'
+        bldgrpcode1:
+          type: string
+          nullable: true
+          description: Legacy, always null
+        compId:
+          type: string
+          nullable: true
+          description: Legacy, always null
+        componentName:
+          type: string
+          nullable: true
+          description: Legacy, always null
+        count:
+          type: string
+          nullable: true
+          description: Legacy, always null
+        available_WithQty:
+          type: string
+          nullable: true
+          description: Legacy top-level field, always null (use `components`)
+        not_available_WithQty:
+          type: string
+          nullable: true
+          description: Legacy top-level field, always null (use `components`)
+
+    Error:
+      type: object
+      description: |
+        Error body returned by the viewset for the failures it handles itself.
+      required:
+        - error
+        - code
+      properties:
+        error:
+          type: string
+          description: Human-readable error message
+        code:
+          type: string
+          description: Machine-readable error code
+          enum:
+            - MISSING_PARAMETER
+            - INVALID_PARAMETER
+            - ERAKTKOSH_API_ERROR
+
+    DrfDetail:
+      type: object
+      description: Error body of the default DRF exception handler
+      properties:
+        detail:
+          type: string
+
+  responses:
+    MissingParameter:
+      description: Bad Request - a required query parameter is absent or empty
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            error: "Missing required query parameter(s): district_id, component_id"
+            code: "MISSING_PARAMETER"
+
+    Unauthorized:
+      description: Unauthorized - Invalid or missing authentication token
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/DrfDetail'
+          example:
+            detail: "Authentication credentials were not provided."
+
+    Forbidden:
+      description: Forbidden - user lacks `can_view_eraktkosh_integration` in the facility
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/DrfDetail'
+          example:
+            detail: "You are not authorized to use eRaktKosh plugin for this facility"
+
+    NotFound:
+      description: Not Found - no facility with this external id
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/DrfDetail'
+          example:
+            detail: "Not found."
+
+    BadGateway:
+      description: Bad Gateway - eRaktKosh timed out, was unreachable, returned non-2xx or returned invalid JSON; also returned when upstream responds 200 with an unexpected body (not cached)
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            error: "Failed to fetch data from eRaktKosh"
+            code: "ERAKTKOSH_API_ERROR"
